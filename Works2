@@ -1,0 +1,144 @@
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.optimize import curve_fit
+from sklearn.metrics import r2_score
+# 加载数据
+def load_uf_data(/Users/buqingzheng/Desktop/uf_data.csv):
+    df = pd.read_csv(/Users/buqingzheng/Desktop/uf_data.csv)
+    df = df[
+        (df['total_distance'] > 0) & 
+        (df['uf_actual'] > 0) & 
+        (df['uf_actual'] < 1)
+    ].copy()
+    df['log_distance'] = np.log1p(df['total_distance']) #对数变换，提高长尾分布拟合效果
+    df['log_uf'] = np.log1p(df['uf_actual'])
+    return df
+
+# 定义UF模型函数
+def  uf_model(D, alpha):
+    return  1-np.exp(-alpha * D)
+def uf_model_complex(D, c1, c2):
+    return 1 - 1 / (1 + (D/c1)**c2)
+
+# 拟合函数曲线
+def fit_uf_curve(data, model_type='simple'):
+    x = data['total_distance'].values
+    y = data['uf_actual'].values
+    try:
+        if model_type == 'simple':
+            popt, pcov = curve_fit(
+                f=uf_model,
+                xdata=x,
+                ydata=y,
+                bounds=(0, 0.01), 
+                maxfev=10000
+            )
+            alpha = popt[0]
+            y_pred = uf_model(x, alpha)
+            params = {'alpha': alpha}
+        elif model_type == 'complex':
+            popt, pcov = curve_fit(
+                f=uf_model_complex,
+                xdata=x,
+                ydata=y,
+                bounds=([1, 0.1], [500, 10]), 
+                maxfev=20000
+            )
+            c1, c2 = popt
+            y_pred = uf_model_complex(x, c1, c2)
+            params = {'c1': c1, 'c2': c2}
+        # 计算拟合指标
+        r2 = r2_score(y, y_pred)
+        mae = np.mean(np.abs(y - y_pred))
+        
+        return {
+            'params': params,
+            'y_pred': y_pred,
+            'r2': r2,
+            'mae': mae,
+            'model_type': model_type
+        }
+    except RuntimeError as e:
+        print(f"拟合失败: {e}")
+        return None
+
+# 可视化函数
+def visualize_uf_fit(data, fit_result, save_path=None):
+    plt.figure(figsize=(12, 8))
+    plt.scatter(
+        data['total_distance'], 
+        data['uf_actual'],
+        alpha=0.3, 
+        color='steelblue',
+        label='原始数据'
+    )
+    sorted_idx = np.argsort(data['total_distance'])
+    x_sorted = data['total_distance'].values[sorted_idx]
+    y_pred_sorted = fit_result['y_pred'][sorted_idx]
+    plt.plot(
+        x_sorted, 
+        y_pred_sorted,
+        'r-', 
+        linewidth=3,
+        label=f'拟合曲线 (R²={fit_result["r2"]:.3f})'
+    )
+    if fit_result['model_type'] == 'simple':
+        param_text = f'α = {fit_result["params"]["alpha"]:.6f}'
+    else:
+        param_text = f'c1 = {fit_result["params"]["c1"]:.2f}, c2 = {fit_result["params"]["c2"]:.2f}'
+    
+    plt.annotate(
+        param_text,
+        xy=(0.05, 0.85),
+        xycoords='axes fraction',
+        fontsize=12,
+        bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="gray", alpha=0.8)
+    )
+    plt.title('插混汽车UF曲线拟合', fontsize=16)
+    plt.xlabel('行驶距离 (英里)', fontsize=12)
+    plt.ylabel('效用因子 (UF)', fontsize=12)
+    plt.grid(True, linestyle='--', alpha=0.7)
+    plt.legend(fontsize=12)
+    plt.xlim(0, min(300, data['total_distance'].max()*1.1))
+    plt.ylim(0, 1.05)
+    if save_path:
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"图表已保存至: {/Users/buqingzheng/Desktop/}")
+    else:
+        plt.show()
+
+# 主函数
+def main():
+    DATA_PATH = 'uf_data.csv' 
+    MODEL_TYPE = 'simple'      
+    SAVE_PLOT = True         
+    
+    uf_data = load_uf_data(DATA_PATH)
+    print(f"加载数据完成，有效样本数: {len(uf_data)}")
+    
+    fit_result = fit_uf_curve(uf_data, model_type=MODEL_TYPE)
+    
+    if fit_result:
+        print("\n===== UF曲线拟合结果 =====")
+        print(f"模型类型: {fit_result['model_type']}")
+        print(f"拟合参数: {fit_result['params']}")
+        print(f"R² = {fit_result['r2']:.4f}")
+        print(f"MAE = {fit_result['mae']:.4f}")
+        
+        plot_path = f'uf_curve_fit_{MODEL_TYPE}.png' if SAVE_PLOT else None
+        visualize_uf_fit(uf_data, fit_result, save_path=plot_path)
+        
+        uf_data['uf_pred'] = fit_result['y_pred']
+        uf_data.to_csv('uf_data_with_predictions.csv', index=False)
+        print("数据预测结果已保存至: uf_data_with_predictions.csv")
+        
+        if MODEL_TYPE == 'simple':
+            alpha = fit_result['params']['alpha']
+            uf_data['alpha'] = alpha
+            uf_data['uf_model'] = 1 - np.exp(-alpha * uf_data['total_distance'])
+        else:
+            c1, c2 = fit_result['params']['c1'], fit_result['params']['c2']
+            uf_data['c1'] = c1
+            uf_data['c2'] = c2
+            uf_data['uf_model'] = 1 - 1/(1 + (uf_data['total_distance']/c1)**c2)
